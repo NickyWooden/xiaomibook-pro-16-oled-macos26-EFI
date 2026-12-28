@@ -1,0 +1,7 @@
+# detail-4 fix build (no GPU utilization reporting)
+9cae0366a64c83470e3d62c13bf440d5784329d8b4ea27093b6b4eeb55245e4c  patches/WhateverXe-detail4/WhateverXe.kext/Contents/MacOS/WhateverXe
+21387694824ad5388f0c12d6e02610cae0606fbe91b591893853f6ea9857014c  patches/WhateverXe-detail4/detail4-csb.patch
+# current main EFI (private build with GPU utilization reporting)
+6d4e31d507dfb768b51530ec6de11b02ae6e0678f1effaed1a5340d0a7c9e7bf  EFI/OC/Kexts/WhateverXe.kext/Contents/MacOS/WhateverXe
+# Info.plist is identical in both builds
+09b0103eba9f0524452b95a1b064abcde081e5cce4249a5813c2738898a597df  EFI/OC/Kexts/WhateverXe.kext/Contents/Info.plist

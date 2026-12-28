@@ -1,0 +1,155 @@
+diff --git a/WhateverXe/kern_tgl_csb.hpp b/WhateverXe/kern_tgl_csb.hpp
+index 327d96a..fb782af 100644
+--- a/WhateverXe/kern_tgl_csb.hpp
++++ b/WhateverXe/kern_tgl_csb.hpp
+@@ -90,7 +90,8 @@ enum class Kind : uint8_t {
+ 	Invalid, IdleToActive, PreemptToIdle, IdlePreempt,
+ 	NewQueueComplete, NewQueueWait, NewQueuePreempt, LiteRestore,
+ 	ElementComplete, ElementWait, ElementSameContext,
+-	ActiveToIdleComplete, ActiveToIdleWait, ActiveToIdlePreempt
++	ActiveToIdleComplete, ActiveToIdleWait, ActiveToIdlePreempt,
++	ElementSameContextWait
+ };
+ 
+ struct Event {
+@@ -175,15 +176,20 @@ inline LegacyEntry legacyEntry(const Event &event) {
+ 	return {flags, identity};
+ }
+ 
+-// Opt-in same-context ElementComplete handling (-wex-s0-csb-resync, #171 c4):
++// Opt-in same-context completion/wait handling (-wex-s0-csb-resync, #171 c4):
+ // donor scheduler can submit the same hardware context in both ELSP ports;
+ // element 0 completing into element 1 of the same context has away==to with
+-// newQueue=0 and detail=0. Keep default classify()/legacyEntry() unchanged.
++// newQueue=0 and detail=0. A same-context semaphore wait has detail=4 and the
++// semaphore-wait-mode bit set; it must be retained through the native wait
++// queue, not treated as an invalid CSB entry. Keep default classify() unchanged.
+ inline Event classifyS0(uint64_t raw) {
+ 	auto event = classify(raw);
+ 	if (event.kind == Kind::Invalid && raw != Sentinel &&
+-	    !event.newQueue && !event.away.idle() && event.away == event.to && !event.detail)
+-		event.kind = Kind::ElementComplete;
++	    !event.newQueue && !event.away.idle() && event.away == event.to) {
++		if (!event.detail) event.kind = Kind::ElementComplete;
++		else if (event.detail == 4 && event.semaphoreWaitMode)
++			event.kind = Kind::ElementSameContextWait;
++	}
+ 	return event;
+ }
+ inline LegacyEntry legacyEntryS0(const Event &event) {
+@@ -191,7 +197,9 @@ inline LegacyEntry legacyEntryS0(const Event &event) {
+ 	// xps-unified: classify() already returns ElementSameContext for this raw
+ 	// (4a63da2), dispatched only after the exec list proves it; keep that path's
+ 	// flags. Adjust only an event classifyS0() itself promoted.
+-	if (event.kind == Kind::ElementComplete &&
++	// A promoted same-context wait must use the native element-wait flags too;
++	// the caller still proves both ELSP slots hold this context before dispatch.
++	if ((event.kind == Kind::ElementComplete || event.kind == Kind::ElementSameContextWait) &&
+ 	    !event.away.idle() && event.away == event.to && !event.newQueue) {
+ 		entry.flags |= 4U;
+ 		entry.flags &= ~0x8000U;
+@@ -211,7 +219,8 @@ enum class Handler : uint8_t {
+ // owner flags: 0x18000 disables that native wait-queue path.
+ inline bool nativeSemaphoreWait(const Event &event) {
+ 	return event.detail == 4 && event.semaphoreWaitMode &&
+-		(event.kind == Kind::ActiveToIdleWait || event.kind == Kind::ElementWait);
++		(event.kind == Kind::ActiveToIdleWait || event.kind == Kind::ElementWait ||
++		 event.kind == Kind::ElementSameContextWait);
+ }
+ 
+ inline Handler handlerFor(const Event &event) {
+@@ -221,6 +230,7 @@ inline Handler handlerFor(const Event &event) {
+ 		case Kind::NewQueuePreempt: case Kind::LiteRestore: return Handler::NewQueue;
+ 		case Kind::ElementComplete: return Handler::ElementSwitch;
+ 		case Kind::ElementSameContext: return Handler::SameContextElementSwitch;
++		case Kind::ElementSameContextWait: return Handler::SameContextElementSwitch;
+ 		case Kind::ElementWait: return nativeSemaphoreWait(event)
+ 			? Handler::ElementSwitch : Handler::IncompleteElementSwitch;
+ 		case Kind::ActiveToIdleComplete: return Handler::ActiveToIdle;
+diff --git a/tests/tgl_csb.cpp b/tests/tgl_csb.cpp
+index a8cf54a..b39c93e 100644
+--- a/tests/tgl_csb.cpp
++++ b/tests/tgl_csb.cpp
+@@ -100,8 +100,10 @@ static void eventTests() {
+ 	check(2, 2, true, 0, Kind::NewQueueComplete, 0, 1);
+ 	check(2, 2, false, 0, Kind::ElementComplete, 0, 1);
+ 	check(2, 2, true, 0, Kind::NewQueueComplete, 63, 0);
+-	// Captured r82 event3: keep an explicit invalid classification. No bypass.
+-	assert(classify(0x0001000000010000ULL).kind == Kind::Invalid);
++	// Captured r82 event3: same-context detail 0 is the supported same-context
++	// completion and is dispatched only after the live exec list proves it.
++	assert(classify(0x0001000000010000ULL).kind == Kind::ElementSameContext);
++	assert(handlerFor(classify(0x0001000000010000ULL)) == Handler::SameContextElementSwitch);
+ 	for (unsigned detail = 6; detail <= 15; ++detail) {
+ 		check(1, 2, false, detail, Kind::Invalid);
+ 		check(1, idle, true, detail, Kind::Invalid);
+@@ -115,6 +117,38 @@ static void eventTests() {
+ 	assert(metadata.semaphoreWaitMode && metadata.waitDetail == 120);
+ }
+ 
++static void s0SameContextTests() {
++	// Captured ADL-P 46A6 video-engine event from the display-off panic:
++	// same context 0x698, switch detail 4, semaphore-wait mode, new-queue 0.
++	// The default classifier keeps rejecting it; the opt-in S0 path retains it.
++	const uint64_t sameWait = 0x034c0004034c002cULL;
++	assert(classify(sameWait).kind == Kind::Invalid);
++	assert(handlerFor(classify(sameWait)) == Handler::Invalid);
++
++	const auto wait = classifyS0(sameWait);
++	assert(wait.away.id == 0x698 && wait.to.id == 0x698);
++	assert(wait.away == wait.to);
++	assert(wait.detail == 4 && wait.semaphoreWaitMode && !wait.newQueue);
++	assert(wait.kind == Kind::ElementSameContextWait);
++	assert(nativeSemaphoreWait(wait));
++	assert(handlerFor(wait) == Handler::SameContextElementSwitch);
++	assert(legacyEntryS0(wait).flags == 0x884);
++
++	// Same entry without semaphore-wait mode is still unsupported.
++	const uint64_t sameWaitPoll = sameWait & ~0x4ULL;
++	const auto poll = classifyS0(sameWaitPoll);
++	assert(poll.kind == Kind::Invalid);
++	assert(!nativeSemaphoreWait(poll));
++	assert(handlerFor(poll) == Handler::Invalid);
++
++	// Same-context detail 0 remains ElementSameContext and is not a wait.
++	const uint64_t sameComplete = 0x0001000000010000ULL;
++	assert(classify(sameComplete).kind == Kind::ElementSameContext);
++	assert(classifyS0(sameComplete).kind == Kind::ElementSameContext);
++	assert(!nativeSemaphoreWait(classifyS0(sameComplete)));
++	assert(handlerFor(classifyS0(sameComplete)) == Handler::SameContextElementSwitch);
++}
++
+ int main(int argc, char **argv) {
+ 	// The external exact-donor audit uses this to compare ABI translation.
+ 	if (argc == 2) {
+@@ -124,6 +158,7 @@ int main(int argc, char **argv) {
+ 		return 0;
+ 	}
+ 	eventTests();
++	s0SameContextTests();
+ 	// Model masked-register semantics, including r89's observed 0x7007.
+ 	// Only documented read/write fields may change. This does not model GPU
+ 	// ring behavior; the predicted HWSP/MMIO alignment needs a live test.
+@@ -137,18 +172,18 @@ int main(int argc, char **argv) {
+ 	}
+ 	assert(handlerFor(classify(0x0000800503FF8000ULL)) == Handler::IncompleteToIdle);
+ 	assert(handlerFor(classify(0x03FF800003FF8001ULL)) == Handler::IdlePreempt);
+-	assert(handlerFor(classify(0x0001000000010000ULL)) == Handler::Invalid);
++	assert(handlerFor(classify(0x0001000000010000ULL)) == Handler::SameContextElementSwitch);
+ 	for (unsigned detail = 1; detail <= 4; ++detail) {
+ 		assert(handlerFor(classify((static_cast<uint64_t>(0x8000 | detail) << 32) | 0x10000))
+ 			== Handler::IncompleteElementSwitch);
+ 	}
+ 	// Feed the historical sequence through intake and classification together.
+-	// Event3's unexplained same-submission transition must not be skipped or
+-	// promoted into a made-up lite restore; event4 remains undispatched.
++	// The unsupported same-submission detail-5 event must not be skipped or
++	// promoted into a made-up lite restore; it remains undispatched.
+ 	{
+ 		State state; IO io; fresh(state, io); io.tail = 4;
+ 		const uint64_t sequence[] {0x03FF800000008001ULL, 0x0000800003FF8000ULL,
+-			0x03FF800000010001ULL, 0x0001000000010000ULL, 0x0001000003FF8000ULL};
++			0x03FF800000010001ULL, 0x0001000500010000ULL, 0x0001000003FF8000ULL};
+ 		for (unsigned i = 0; i < 5; ++i) io.slots[i] = sequence[i];
+ 		unsigned accepted = 0, rejected = 0;
+ 		auto accept = [&](const Sample &sample) {

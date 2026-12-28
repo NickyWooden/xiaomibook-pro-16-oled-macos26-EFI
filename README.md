@@ -6,6 +6,8 @@
 > **English** — A working OpenCore 1.0.8 EFI for the Xiaomi Book Pro 16 2022 OLED (TM2121: i5-1240P, Iris Xe `8086:46A6`, 16 GB). Tested on macOS Tahoe 26.7.3 (25G342). Based on [TM2117-Hackintosh](https://github.com/duzizoulai/TM2117-Hackintosh). The SMBIOS identifiers have been replaced; Windows boot files and debug backups are not included. Generate your own SMBIOS before using iCloud/iMessage.
 >
 > 状态更新：**2026-12-26**。本仓库的 EFI 取自 16 寸实机 ESP，已整理为可分享版本。
+>
+> 状态更新：**2026-12-28**。新增 WhateverXe same-context detail-4 CSB 修复补丁与可选构建，见 [patches/WhateverXe-detail4](patches/WhateverXe-detail4/)。
 
 ---
 
@@ -135,6 +137,7 @@
 - **四扬声器**：VoodooHDA_BL 可用，但 16 寸四单元未逐一验收；无声时可先禁用 VoodooHDA_BL 排查。
 - **指纹 / Touch ID / 原彩** 等不在本 EFI 的支持范围。
 - **WhateverXe GPU 利用率**：EFI 内 `0.9.0-s0ix` 二进制（`6d4e31d5`）带利用率上报；公开源码版没有该补丁，重编后可能丢失。
+- **WhateverXe detail-4 CSB 修复**：2026-12-28 的 `9cae0366` 构建修复了 same-context detail-4 CSB 分类并已在本机验证；它由本地源码构建，**不含**上一条的 GPU 利用率补丁。为避免静默丢失利用率，主 EFI 的 `WhateverXe.kext` 保留 `6d4e31d5`；修复补丁与可选新 kext 放在 [patches/WhateverXe-detail4](patches/WhateverXe-detail4/)。
 
 ## 目录结构
 
@@ -151,6 +154,8 @@
 │       ├── Tools/
 │       ├── OpenCore.efi
 │       └── config.plist
+├── patches/
+│   └── WhateverXe-detail4/
 ├── README.md
 ├── LICENSE
 └── .gitignore
